@@ -37,7 +37,13 @@ def apply_migrations(engine: Engine, migrations_dir: Path = MIGRATIONS_DIR) -> l
             continue
         # One transaction per file: a failing migration leaves no half-applied schema.
         with engine.begin() as conn:
-            conn.exec_driver_sql(path.read_text(encoding="utf-8"))
+            # Raw cursor with no parameters: the file is sent verbatim, so characters like
+            # '%' in PL/pgSQL (RAISE ... '%') aren't mistaken for bind placeholders.
+            cursor = conn.connection.cursor()
+            try:
+                cursor.execute(path.read_text(encoding="utf-8"))
+            finally:
+                cursor.close()
             conn.execute(
                 text("INSERT INTO schema_migrations (version) VALUES (:v)"), {"v": version}
             )

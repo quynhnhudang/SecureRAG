@@ -1,6 +1,6 @@
 [project]
 name = "securerag"
-version = "0.1.0"
+version = "0.2.0"
 description = "SecureRAG Campus Assistant: role-aware RAG over college policy documents with retrieval-layer access control."
 readme = "README.md"
 requires-python = ">=3.11"
@@ -14,6 +14,8 @@ dependencies = [
     "pgvector>=0.3",
     "httpx>=0.27",
     "pypdf>=4.0",
+    "pyjwt>=2.8",
+    "python-multipart>=0.0.9",
 ]
 
 [project.optional-dependencies]

@@ -1,6 +1,6 @@
 # One-command startup:  docker compose up --build
-# Requires a .env file (copy .env.example). Compose refuses to start if the
-# database password is missing, instead of silently using a default.
+# Requires a .env file (copy .env.example). Compose refuses to start if the database
+# password is missing, instead of silently using a default.
 
 services:
   db:
@@ -10,8 +10,9 @@ services:
       POSTGRES_DB: ${POSTGRES_DB:-securerag}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
     # Bound to localhost only: the database should not be reachable from the network.
+    # Change POSTGRES_PORT in .env if 5432 is already used by another Postgres.
     ports:
-      - "127.0.0.1:5432:5432"
+      - "127.0.0.1:${POSTGRES_PORT:-5432}:5432"
     volumes:
       - pgdata:/var/lib/postgresql/data
     healthcheck:
@@ -25,19 +26,15 @@ services:
     depends_on:
       db:
         condition: service_healthy
+    # All settings (JWT_SECRET, LLM_PROVIDER, API keys, ...) come from .env ...
+    env_file:
+      - .env
+    # ... except the two addresses that differ inside the Docker network.
     environment:
       DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-securerag}:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}@db:5432/${POSTGRES_DB:-securerag}
-      EMBEDDING_PROVIDER: ${EMBEDDING_PROVIDER:-ollama}
-      EMBEDDING_MODEL: ${EMBEDDING_MODEL:-nomic-embed-text}
-      EMBEDDING_DIM: ${EMBEDDING_DIM:-768}
       # Default: Ollama running natively on the host (best for GPU / Apple Silicon).
       # With `--profile ollama`, set OLLAMA_DOCKER_URL=http://ollama:11434 in .env instead.
       OLLAMA_BASE_URL: ${OLLAMA_DOCKER_URL:-http://host.docker.internal:11434}
-      CHUNK_SIZE_WORDS: ${CHUNK_SIZE_WORDS:-180}
-      CHUNK_OVERLAP_WORDS: ${CHUNK_OVERLAP_WORDS:-30}
-      RETRIEVAL_TOP_K: ${RETRIEVAL_TOP_K:-5}
-      RETRIEVAL_MIN_SIMILARITY: ${RETRIEVAL_MIN_SIMILARITY:-0.35}
-      LOG_LEVEL: ${LOG_LEVEL:-INFO}
     extra_hosts:
       - "host.docker.internal:host-gateway"
     ports:

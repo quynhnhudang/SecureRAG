@@ -1,16 +1,30 @@
 """SQLAlchemy ORM models.
 
 The schema itself is owned by the SQL files in `migrations/`; these classes map onto it.
-`tests/unit/test_models_match_schema.py` checks the two stay in sync.
+`tests/integration/test_models_match_schema.py` checks the two stay in sync.
 """
 
 from __future__ import annotations
 
+import uuid
 from datetime import datetime
 from enum import StrEnum
+from typing import Any
 
 from pgvector.sqlalchemy import Vector
-from sqlalchemy import DateTime, ForeignKeyConstraint, Integer, String, Text, func
+from sqlalchemy import (
+    BigInteger,
+    Boolean,
+    DateTime,
+    ForeignKey,
+    ForeignKeyConstraint,
+    Integer,
+    String,
+    Text,
+    Uuid,
+    func,
+)
+from sqlalchemy.dialects.postgresql import ARRAY, JSONB
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 EMBEDDING_DIM = 768  # must match `vector(768)` in migrations/001 and EMBEDDING_DIM
@@ -64,3 +78,40 @@ class Chunk(Base):
     content: Mapped[str] = mapped_column(Text)
     embedding: Mapped[list[float]] = mapped_column(Vector(EMBEDDING_DIM))
     embedding_model: Mapped[str] = mapped_column(Text)
+
+
+class User(Base):
+    __tablename__ = "users"
+
+    id: Mapped[int] = mapped_column(primary_key=True, autoincrement=True)
+    username: Mapped[str] = mapped_column(Text, unique=True)
+    password_hash: Mapped[str] = mapped_column(Text)
+    role: Mapped[str] = mapped_column(Text)
+    is_active: Mapped[bool] = mapped_column(Boolean, server_default="true")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class AuditLog(Base):
+    """Append-only: the database rejects UPDATE/DELETE/TRUNCATE (migrations/003)."""
+
+    __tablename__ = "audit_log"
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    ts: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    request_id: Mapped[uuid.UUID] = mapped_column(Uuid, unique=True)
+    user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
+    username: Mapped[str | None] = mapped_column(Text)
+    role: Mapped[str | None] = mapped_column(Text)
+    endpoint: Mapped[str] = mapped_column(Text)
+    query_text: Mapped[str | None] = mapped_column(Text)
+    retrieved_chunk_ids: Mapped[list[int]] = mapped_column(ARRAY(BigInteger), default=list)
+    access_levels_touched: Mapped[list[str]] = mapped_column(ARRAY(Text), default=list)
+    model: Mapped[str | None] = mapped_column(Text)
+    llm_calls: Mapped[int] = mapped_column(Integer, default=0)
+    input_tokens: Mapped[int | None] = mapped_column(Integer)
+    output_tokens: Mapped[int | None] = mapped_column(Integer)
+    latency_ms: Mapped[int] = mapped_column(Integer)
+    validation_outcome: Mapped[str] = mapped_column(Text)
+    redaction_events: Mapped[list[dict[str, Any]]] = mapped_column(JSONB, default=list)
+    refusal_reason: Mapped[str | None] = mapped_column(Text)
+    http_status: Mapped[int] = mapped_column(Integer)

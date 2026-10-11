@@ -23,14 +23,33 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 DATA_ROOT = REPO_ROOT / "data"
 
 
-@pytest.fixture(scope="session")
-def db_engine() -> Iterator[Engine]:
+def test_database_url() -> str:
     url = os.environ.get("TEST_DATABASE_URL")
     if not url:
         pytest.skip("TEST_DATABASE_URL not set")
     db_name = make_url(url).database or ""
     if "test" not in db_name:
         pytest.fail(f"refusing to use database {db_name!r}: name must contain 'test'")
+    return url
+
+
+test_database_url.__test__ = False  # type: ignore[attr-defined]  # not a test itself
+
+
+def reset_data(engine: Engine) -> None:
+    """Empty every table. The audit log's append-only triggers are disabled just for this
+    (possible because the test user owns the table; see the threat model's residual risk)."""
+    with engine.begin() as conn:
+        conn.exec_driver_sql("ALTER TABLE audit_log DISABLE TRIGGER USER")
+        conn.exec_driver_sql(
+            "TRUNCATE audit_log, users, chunks, documents RESTART IDENTITY CASCADE"
+        )
+        conn.exec_driver_sql("ALTER TABLE audit_log ENABLE TRIGGER USER")
+
+
+@pytest.fixture(scope="session")
+def db_engine() -> Iterator[Engine]:
+    url = test_database_url()
     engine = make_engine(url)
     try:
         with engine.connect() as conn:
@@ -38,7 +57,11 @@ def db_engine() -> Iterator[Engine]:
     except Exception as exc:  # noqa: BLE001 - any connection failure means "skip"
         pytest.skip(f"test database unreachable: {exc.__class__.__name__}")
     with engine.begin() as conn:
-        conn.exec_driver_sql("DROP TABLE IF EXISTS chunks, documents, schema_migrations CASCADE")
+        tables = conn.execute(
+            text("SELECT tablename FROM pg_tables WHERE schemaname = 'public'")
+        ).scalars()
+        for table in list(tables):
+            conn.exec_driver_sql(f'DROP TABLE IF EXISTS "{table}" CASCADE')
     apply_migrations(engine)
     yield engine
     engine.dispose()
@@ -47,8 +70,7 @@ def db_engine() -> Iterator[Engine]:
 @pytest.fixture
 def db_session(db_engine: Engine) -> Iterator[Session]:
     """A session on empty tables. Each test starts from a clean slate."""
-    with db_engine.begin() as conn:
-        conn.exec_driver_sql("TRUNCATE chunks, documents RESTART IDENTITY CASCADE")
+    reset_data(db_engine)
     session = make_session_factory(db_engine)()
     try:
         yield session
