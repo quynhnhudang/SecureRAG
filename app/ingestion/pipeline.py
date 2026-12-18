@@ -8,6 +8,10 @@ settings, embedding model, chunker version). On re-run:
 * new document_id       -> inserted
 Uniqueness on (document_id, chunk_index) in the schema makes duplicates impossible even if
 two ingest runs race.
+
+Every chunk is also scanned for prompt-injection patterns (Phase 3). Matches are stored in
+`chunks.injection_flags` and, by default, retrieval skips flagged chunks. The scanner
+version is part of the fingerprint, so changing the rules re-scans everything.
 """
 
 from __future__ import annotations
@@ -22,6 +26,7 @@ from pathlib import Path
 from sqlalchemy import delete
 from sqlalchemy.orm import Session
 
+from app.guardrails.input_checks import SCANNER_VERSION, detect_injection
 from app.ingestion.chunk import chunk_document
 from app.ingestion.embed import Embedder
 from app.ingestion.parse import SUPPORTED_SUFFIXES, IngestionError, ParsedDocument, parse_file
@@ -38,6 +43,7 @@ class IngestStats:
     updated: int = 0
     skipped: int = 0
     chunks_written: int = 0
+    chunks_flagged: int = 0
 
 
 def discover_files(data_root: Path, subdirs: Iterable[str] = ("public", "synthetic")) -> list[Path]:
@@ -61,6 +67,7 @@ def fingerprint(doc: ParsedDocument, size: int, overlap: int, embedder_name: str
         "overlap": overlap,
         "embedder": embedder_name,
         "chunker": CHUNKER_VERSION,
+        "scanner": SCANNER_VERSION,
     }
     return hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()
 
@@ -75,17 +82,32 @@ def embedding_text(doc: ParsedDocument, section: str, content: str) -> str:
     return f"{doc.title}\n{section}\n{content}"
 
 
+def scan_chunk(doc: ParsedDocument, section: str, content: str) -> list[str]:
+    """Injection heuristics matched by a chunk. Headings are scanned too: they come from
+    the same untrusted file and are shown to the model as the reference's section name."""
+    flags = detect_injection(f"{section}\n{content}")
+    if flags:
+        logger.warning(
+            "chunk matched prompt-injection heuristics",
+            extra={"event": "ingest_injection_flagged", "document_id": doc.document_id,
+                   "access_level": doc.access_level.value, "section": section,
+                   "rules": flags},
+        )  # fmt: skip
+    return flags
+
+
 def ingest_document(
     session: Session, doc: ParsedDocument, embedder: Embedder, size: int, overlap: int
-) -> tuple[str, int]:
-    """Ingest one parsed document. Returns (outcome, chunks_written)."""
+) -> tuple[str, int, int]:
+    """Ingest one parsed document. Returns (outcome, chunks_written, chunks_flagged)."""
     fp = fingerprint(doc, size, overlap, embedder.name)
     existing = session.get(Document, doc.document_id)
     if existing is not None and existing.ingest_fingerprint == fp:
-        return "skipped", 0
+        return "skipped", 0, 0
 
     drafts = chunk_document(doc.sections, size, overlap)
     vectors = embedder.embed_documents([embedding_text(doc, d.section, d.content) for d in drafts])
+    flags = [scan_chunk(doc, d.section, d.content) for d in drafts]
 
     outcome = "inserted"
     if existing is not None:
@@ -116,10 +138,11 @@ def ingest_document(
             content=d.content,
             embedding=vec,
             embedding_model=embedder.name,
+            injection_flags=chunk_flags,
         )
-        for d, vec in zip(drafts, vectors, strict=True)
+        for d, vec, chunk_flags in zip(drafts, vectors, flags, strict=True)
     )
-    return outcome, len(drafts)
+    return outcome, len(drafts), sum(1 for f in flags if f)
 
 
 def ingest_paths(
@@ -144,9 +167,10 @@ def ingest_paths(
 
     stats = IngestStats()
     for doc in parsed:
-        outcome, written = ingest_document(session, doc, embedder, size, overlap)
+        outcome, written, flagged = ingest_document(session, doc, embedder, size, overlap)
         setattr(stats, outcome, getattr(stats, outcome) + 1)
         stats.chunks_written += written
+        stats.chunks_flagged += flagged
         logger.info(
             "document %s",
             outcome,

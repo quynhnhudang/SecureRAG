@@ -208,6 +208,12 @@ def require_role(*roles: Role) -> Any:
 
     def checker(user: Annotated[CurrentUser, Depends(get_current_user)]) -> CurrentUser:
         if user.role not in permitted:
+            # Logged: a logged-in user probing endpoints above their role is worth seeing.
+            logger.warning(
+                "role not permitted",
+                extra={"event": "auth_forbidden", "user_id": user.id, "role": user.role.value,
+                       "required": sorted(r.value for r in permitted)},
+            )  # fmt: skip
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Forbidden")
         return user
 

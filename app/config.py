@@ -61,6 +61,23 @@ class Settings(BaseSettings):
     # --- Request limits and audit -------------------------------------------------------------
     max_question_chars: int = Field(default=1000, gt=0, le=10_000)
     audit_query_max_chars: int = Field(default=500, gt=0)
+    # Per-user sliding window shared by every endpoint that can call a model (/ask, /drafts).
+    rate_limit_requests: int = Field(default=10, gt=0)
+    rate_limit_window_s: float = Field(default=60.0, gt=0)
+    # Per-username login attempts, checked before the (deliberately slow) password check.
+    login_rate_limit_attempts: int = Field(default=5, gt=0)
+    login_rate_limit_window_s: float = Field(default=60.0, gt=0)
+
+    # --- Guardrails (Phase 3); every default is the safer choice -----------------------------
+    # Keep chunks that matched a prompt-injection heuristic at ingestion out of retrieval.
+    quarantine_flagged_chunks: bool = True
+    # With LLM_PROVIDER=cloud, never retrieve registrar- or admin-level chunks, so they are
+    # never sent to a third-party provider. Enforced in the SQL query, like role access.
+    cloud_exclude_sensitive: bool = True
+
+    # --- Approval-gated tool ------------------------------------------------------------------
+    # "Sending" an approved draft appends one JSON line here (simulated delivery).
+    sent_email_log: str = "logs/sent_emails.log"
 
     log_level: str = "INFO"
 

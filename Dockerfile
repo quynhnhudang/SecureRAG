@@ -7,9 +7,13 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 
 WORKDIR /app
 
+# Exact versions from the lock file first (reproducible builds; regenerate with
+# scripts/update_lock.sh), then the app itself without re-resolving dependencies.
+COPY requirements.lock ./
+RUN pip install -r requirements.lock
 COPY pyproject.toml README.md ./
 COPY app ./app
-RUN pip install .
+RUN pip install --no-deps .
 
 COPY migrations ./migrations
 COPY scripts ./scripts

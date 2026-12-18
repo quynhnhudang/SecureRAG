@@ -106,3 +106,34 @@ class AuditDaySummary(BaseModel):
     requests_with_redaction: int
     p50_latency_ms: int | None
     p95_latency_ms: int | None
+
+
+# --- Email drafts (approval-gated tool) -------------------------------------------------------
+
+
+class DraftRequest(BaseModel):
+    """What the user wants the email to say. Nothing else is accepted (no recipient
+    address, no status): the model picks an allow-listed office, a human approves."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    instruction: str = Field(
+        min_length=1,
+        max_length=10_000,
+        examples=["Ask the registrar how to request an official transcript."],
+    )
+
+
+DraftStatus = Literal["pending_approval", "approved"]
+
+
+class DraftOut(BaseModel):
+    draft_id: int
+    request_id: uuid.UUID
+    status: DraftStatus
+    recipient_office: str
+    recipient_address: str
+    subject: str
+    body: str
+    created_by: int
+    approved_by: int | None = None

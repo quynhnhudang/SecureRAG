@@ -5,6 +5,7 @@ The core security property of the whole project lives here:
     SELECT ... FROM chunks
     WHERE access_level IN (:allowed...)        <- authorization
       AND embedding_model = :model
+      AND cardinality(injection_flags) = 0      <- quarantine (on by default)
       AND cosine_distance(embedding, :q) <= :max_distance
     ORDER BY cosine_distance(embedding, :q)
     LIMIT :k
@@ -25,7 +26,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 from dataclasses import dataclass
 
-from sqlalchemy import Select, select
+from sqlalchemy import Select, func, select
 from sqlalchemy.orm import Session
 
 from app.models import AccessLevel, Chunk
@@ -59,11 +60,16 @@ def build_search_query(
     embedding_model: str,
     top_k: int,
     min_similarity: float,
-) -> Select[tuple[int, str, int, str, str, str, str, float]]:
+    *,
+    exclude_flagged: bool = True,
+) -> Select[int, str, int, str, str, str, str, float]:  # SQLAlchemy 2.1 variadic form
     """Build (but don't run) the filtered similarity query. Separate so tests can inspect it.
 
     Selects only the columns we return: fetching each 768-float embedding back into Python
     would waste bandwidth and memory for nothing.
+
+    `exclude_flagged` skips chunks that matched an injection heuristic at ingestion. It is
+    keyword-only and defaults to True, so forgetting it gives the safer behaviour.
     """
     levels = _validated_levels(allowed_levels)
     if top_k <= 0:
@@ -71,7 +77,7 @@ def build_search_query(
     distance = Chunk.embedding.cosine_distance(list(query_embedding))
     # cosine similarity = 1 - cosine distance; thresholding on distance keeps it in SQL.
     max_distance = 1.0 - min_similarity
-    return (
+    stmt = (
         select(
             Chunk.id,
             Chunk.document_id,
@@ -88,6 +94,9 @@ def build_search_query(
         .order_by(distance, Chunk.id)  # id breaks ties deterministically
         .limit(top_k)
     )
+    if exclude_flagged:
+        stmt = stmt.where(func.cardinality(Chunk.injection_flags) == 0)
+    return stmt
 
 
 def search(
@@ -97,10 +106,17 @@ def search(
     embedding_model: str,
     top_k: int,
     min_similarity: float,
+    *,
+    exclude_flagged: bool = True,
 ) -> list[RetrievedChunk]:
     """Return up to top_k chunks the caller may see, best first. Empty list if none qualify."""
     stmt = build_search_query(
-        query_embedding, allowed_levels, embedding_model, top_k, min_similarity
+        query_embedding,
+        allowed_levels,
+        embedding_model,
+        top_k,
+        min_similarity,
+        exclude_flagged=exclude_flagged,
     )
     results: list[RetrievedChunk] = []
     for row in session.execute(stmt).all():

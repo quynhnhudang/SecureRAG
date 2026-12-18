@@ -1,14 +1,20 @@
 """The /ask pipeline: authorize -> retrieve -> (maybe) generate -> validate -> audit.
 
 Order matters for security:
-1. The caller's allowed access levels come from their server-side role.
-2. Retrieval runs with those levels inside the SQL query.
-3. If nothing passes the similarity threshold, the model is never called: an empty
+1. The question is normalized (NFKC, invisible characters removed) and checked against
+   prompt-injection heuristics. A match is recorded in the audit row, never used to block:
+   the question cannot widen what is retrieved (see app/guardrails/input_checks.py).
+2. The caller's allowed access levels come from their server-side role, narrowed by the
+   cloud data policy when a cloud model is configured (app/guardrails/cloud_policy.py).
+3. Retrieval runs with those levels inside the SQL query, and skips chunks quarantined at
+   ingestion for matching injection heuristics.
+4. If nothing passes the similarity threshold, the model is never called: an empty
    context invites the model to answer from memory (hallucinate).
-4. Model output is validated; one repair attempt; otherwise a fixed refusal message.
-5. Only validated content, or fixed messages, reach the user. The model's free text is
-   never shown when it claims insufficient evidence or fails validation.
-6. An audit record is written for every outcome, before the response is returned.
+5. Model output is validated; one repair attempt; otherwise a fixed refusal message.
+6. Only validated content, or fixed messages, reach the user. The model's free text is
+   never shown when it claims insufficient evidence or fails validation. Validated text
+   is redacted (SSN-like and student-ID-like values) as a last line of defense.
+7. An audit record is written for every outcome, before the response is returned.
 """
 
 from __future__ import annotations
@@ -19,9 +25,12 @@ import uuid
 
 from sqlalchemy.orm import Session, sessionmaker
 
-from app.audit import AuditDraft, write_audit
+from app.audit import AuditDraft, flag_injection_heuristics, write_audit
 from app.auth import CurrentUser
 from app.config import Settings
+from app.guardrails.cloud_policy import retrievable_levels
+from app.guardrails.input_checks import normalize_input
+from app.guardrails.redaction import redact
 from app.ingestion.embed import Embedder, EmbeddingError
 from app.llm.base import LLMClient, LLMError
 from app.llm.prompt import build_prompt, build_repair_messages
@@ -97,6 +106,27 @@ def _generate_validated(
     return outcome
 
 
+def _redact_output(
+    answer: str, citations: list[CitationOut], draft: AuditDraft
+) -> tuple[str, list[CitationOut]]:
+    """Redact the answer and every quote. Events (type and count, never the value) go to
+    the audit row and a warning log line, so an admin can see how often this fires."""
+    answer, events = redact(answer, where="answer")
+    redacted: list[CitationOut] = []
+    for cit in citations:
+        quote, quote_events = redact(cit.quote, where="citation")
+        events.extend(quote_events)
+        redacted.append(cit.model_copy(update={"quote": quote}))
+    if events:
+        draft.redaction_events.extend(events)
+        logger.warning(
+            "redaction applied to model output",
+            extra={"event": "output_redacted", "request_id": str(draft.request_id),
+                   "redactions": events},
+        )  # fmt: skip
+    return answer, redacted
+
+
 def _answer(
     question: str,
     user: CurrentUser,
@@ -112,14 +142,21 @@ def _answer(
         logger.error("embedding failed", extra={"event": "embedding_error", "error": str(exc)})
         raise AnswerUnavailable(draft.request_id, "embedding_unavailable") from exc
 
+    # From the server-side role, never from the request; narrowed by the cloud policy.
+    levels, withheld = retrievable_levels(user.allowed_levels, settings)
+    if withheld:
+        draft.guardrail_flags.append({"type": "cloud_sensitive_levels_excluded",
+                                      "levels": sorted(lvl.value for lvl in withheld)})  # fmt: skip
+
     with factory() as session:
         chunks = search(
             session,
             query_vector,
-            user.allowed_levels,  # from the server-side role, never from the request
+            levels,
             embedder.name,
             settings.retrieval_top_k,
             settings.retrieval_min_similarity,
+            exclude_flagged=settings.quarantine_flagged_chunks,
         )
     draft.retrieved_chunk_ids = [c.chunk_id for c in chunks]
     draft.access_levels_touched = [c.access_level.value for c in chunks]
@@ -152,7 +189,8 @@ def _answer(
         )
         for cit in outcome.answer.citations
     ]
-    return _response(draft, "answered", outcome.answer.answer, citations)
+    answer, citations = _redact_output(outcome.answer.answer, citations, draft)
+    return _response(draft, "answered", answer, citations)
 
 
 def ask(
@@ -166,6 +204,7 @@ def ask(
 ) -> AskResponse:
     """Answer `question` for `user`. Always writes exactly one audit record."""
     start = time.perf_counter()
+    question = normalize_input(question)
     draft = AuditDraft(
         request_id=uuid.uuid4(),
         endpoint="/ask",
@@ -174,6 +213,7 @@ def ask(
         role=user.role.value,
     )
     draft.set_query(question, settings.audit_query_max_chars)
+    flag_injection_heuristics(draft, question, where="question")
     try:
         return _answer(question, user, draft, factory, embedder, llm, settings)
     except AnswerUnavailable as exc:
@@ -194,6 +234,8 @@ def ask(
                 "model": draft.model,
                 "validation": draft.validation_outcome,
                 "refusal_reason": draft.refusal_reason,
+                "guardrail_flags": len(draft.guardrail_flags),
+                "redactions": len(draft.redaction_events),
                 "latency_ms": draft.latency_ms,
             },
         )

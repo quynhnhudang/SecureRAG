@@ -1,9 +1,10 @@
 # SecureRAG Campus Assistant
 
-> **Status: Phase 2 of 4.** Ingestion, access-filtered retrieval, login, roles, the `/ask`
-> endpoint, structured-output validation and the audit log are built and tested.
-> Guardrails, the approval-gated tool, rate limiting, the security suite and threat model
-> (Phase 3), and the model evaluation and full documentation (Phase 4) come next.
+> **Status: Phase 3 of 4.** Ingestion, access-filtered retrieval, login, roles, `/ask`,
+> structured-output validation, the audit log, guardrails (injection heuristics,
+> quarantine, output redaction, a cloud data policy), an approval-gated email-draft tool,
+> rate limiting, an automated security suite and a [threat model](docs/threat_model.md)
+> are built and tested. The model evaluation and full documentation (Phase 4) come next.
 
 A role-aware retrieval-augmented generation (RAG) service that answers questions about
 (fictional) college policy documents. Access control is enforced in the database query
@@ -11,20 +12,28 @@ that retrieves text, before anything can reach a language model.
 
 ```mermaid
 flowchart LR
-    U[User] -->|username + password| T[POST /auth/token]
+    U[User] -->|username + password| T[POST /auth/token\nrate-limited per username]
     T -->|JWT: user id only| U
     U -->|question + JWT| A[POST /ask]
-    A --> R{Role from users table}
-    R -->|allowed access levels| S[(pgvector search\nWHERE access_level IN allowed)]
+    A --> RL{Per-user rate limit}
+    RL -->|over| R429[429]
+    RL --> G[Normalize question,\nflag injection heuristics]
+    G --> R{Role from users table\nminus cloud-sensitive levels\nif cloud model}
+    R -->|allowed access levels| S[(pgvector search\nWHERE access_level IN allowed\nAND chunk not quarantined)]
     S -->|no chunk above threshold| IE[insufficient evidence\nmodel not called]
     S -->|chunks| P[Prompt: fixed rules +\nnonce-delimited untrusted refs]
     P --> L[LLMClient\nOllama / Anthropic / OpenAI / mock]
     L --> V{Validate JSON,\ncitations, quotes}
     V -->|fail| RP[repair once] --> V
-    V -->|ok| OK[answer + citations]
+    V -->|ok| RD[Redact SSN-like /\nstudent-ID-like values] --> OK[answer + citations]
     V -->|fails twice| RF[fixed refusal]
     A -.every outcome.-> AU[(append-only audit_log)]
 ```
+
+Email drafts follow a separate path: `POST /drafts` lets the model propose
+`{office, subject, body}` (allow-listed office, validated, stored as `pending_approval`);
+`POST /drafts/{id}/approve` needs a staff, registrar or admin user **other than the
+requester**, and only then is the email "sent" (appended to a log file).
 
 ## Quickstart (local Python + Docker database)
 
@@ -38,7 +47,7 @@ cp .env.example .env
 
 docker compose up -d db
 python -m venv .venv && source .venv/bin/activate
-pip install -e ".[dev]"
+pip install -r requirements-dev.lock && pip install --no-deps -e .   # exact tested versions
 
 python -m app.migrate              # creates/updates tables (safe to re-run)
 python -m scripts.ingest           # loads documents (safe to re-run)
@@ -81,20 +90,49 @@ table on every request; tokens contain only the user id.
 | Method | Path | Who |
 |---|---|---|
 | POST | `/auth/token` | anyone (OAuth2 password form) |
-| POST | `/ask` | any logged-in user |
+| POST | `/ask` | any logged-in user (rate-limited) |
+| POST | `/drafts` | any logged-in user (rate-limited, shares the `/ask` budget) |
+| POST | `/drafts/{id}/approve` | staff, registrar or admin, never the requester |
 | GET | `/audit/summary` | admin only |
 | GET | `/health` | anyone |
+
+## Guardrails and limits
+
+| Setting | Default | Effect |
+|---|---|---|
+| `RATE_LIMIT_REQUESTS` / `RATE_LIMIT_WINDOW_S` | 10 / 60 | Per-user limit on `/ask` + `/drafts` (in memory, per process) |
+| `LOGIN_RATE_LIMIT_ATTEMPTS` / `LOGIN_RATE_LIMIT_WINDOW_S` | 5 / 60 | Per-username login attempts, counted before the password check |
+| `QUARANTINE_FLAGGED_CHUNKS` | true | Chunks matching injection heuristics at ingestion are never retrieved |
+| `CLOUD_EXCLUDE_SENSITIVE` | true | With `LLM_PROVIDER=cloud`, registrar/admin documents are never retrieved, so never sent to the provider |
+| `MAX_QUESTION_CHARS` | 1000 | Longer questions are rejected before any work |
+
+Prompt-injection heuristics on questions are **recorded in the audit log, never used to
+block**: authorization is already enforced in SQL, so blocking would only refuse honest
+questions. Output redaction applies to every role. See the
+[threat model](docs/threat_model.md) for each control, its test and its residual risk.
 
 ## Tests
 
 ```bash
 pytest tests/unit                  # no database needed
 
-# Unit + database/API tests. Needs an EMPTY database whose name contains "test":
+# Everything else needs an EMPTY database whose name contains "test":
 docker compose exec db createdb -U securerag securerag_test
-TEST_DATABASE_URL=postgresql+psycopg://securerag:PASSWORD@localhost:5432/securerag_test pytest
+TEST_DATABASE_URL=postgresql+psycopg://securerag:PASSWORD@localhost:5433/securerag_test pytest
 
-ruff check . && mypy
+pytest tests/security              # the security suite only (same TEST_DATABASE_URL)
+pytest -m live tests/security -s   # real model from .env (LLM_PROVIDER=ollama or cloud)
+
+ruff check . && ruff format --check . && mypy
 ```
 
-Database tests drop and recreate every table in the `TEST_DATABASE_URL` database.
+Use the port from `POSTGRES_PORT` in your `.env`. Database tests drop and recreate every
+table in the `TEST_DATABASE_URL` database.
+
+## Dependencies
+
+`pyproject.toml` lists minimum versions; `requirements.lock` (runtime, used by the
+Dockerfile) and `requirements-dev.lock` (runtime + test and lint tools) pin every package to
+the versions the test suite last passed with. To upgrade, run `scripts/update_lock.sh`
+(needs `python3.11`, the oldest supported Python), then the full test suite, ruff and mypy,
+and commit the new lock files together with any code changes.

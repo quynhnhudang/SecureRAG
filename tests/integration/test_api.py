@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import json
 import time
-from collections.abc import Callable, Iterator
 from typing import Any
 
 import jwt
@@ -18,92 +17,16 @@ from sqlalchemy import Engine, select, text
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.orm import Session
 
-from app.auth import hash_password
 from app.config import Settings
 from app.ingestion.embed import EmbeddingError, HashingEmbedder
-from app.ingestion.pipeline import discover_files, ingest_paths
-from app.llm.base import LLMClient, LLMError
+from app.llm.base import LLMError
 from app.llm.mock import ExtractiveMockLLM, ScriptedLLM
 from app.main import create_app
-from app.models import AuditLog, Chunk, User
+from app.models import User
 from scripts.seed_users import DEMO_USERS, seed_users
-from tests.conftest import DATA_ROOT, test_database_url
+from tests.helpers import PASSWORD, SECRET, MakeClient, ask, audit_rows, chunk_levels, token
 
 pytestmark = pytest.mark.db
-
-SECRET = "integration-test-secret-" + "z" * 32
-PASSWORD = "test-password-123"
-EMB = HashingEmbedder(768)
-
-
-@pytest.fixture(scope="session")
-def password_hash() -> str:
-    return hash_password(PASSWORD)  # computed once: scrypt is deliberately slow
-
-
-@pytest.fixture
-def settings() -> Settings:
-    return Settings(
-        _env_file=None,
-        database_url=test_database_url(),
-        jwt_secret=SECRET,
-        embedding_provider="hashing",
-        retrieval_min_similarity=0.05,
-        llm_provider="mock",
-        max_question_chars=300,
-        audit_query_max_chars=40,
-    )
-
-
-@pytest.fixture
-def seeded(db_session: Session, password_hash: str) -> Session:
-    """Ingested corpus plus one user per role, all with PASSWORD."""
-    ingest_paths(db_session, discover_files(DATA_ROOT), DATA_ROOT, EMB, 180, 30)
-    for username, role in DEMO_USERS.items():
-        db_session.add(User(username=username, password_hash=password_hash, role=role))
-    db_session.commit()
-    return db_session
-
-
-MakeClient = Callable[..., TestClient]
-
-
-@pytest.fixture
-def make_client(seeded: Session, settings: Settings, db_engine: Engine) -> Iterator[MakeClient]:
-    clients: list[TestClient] = []
-
-    def factory(llm: LLMClient | None = None, embedder: Any = EMB) -> TestClient:
-        app = create_app(settings, llm or ExtractiveMockLLM(), embedder, engine=db_engine)
-        client = TestClient(app)
-        client.__enter__()  # runs the lifespan (startup)
-        clients.append(client)
-        return client
-
-    yield factory
-    for c in clients:
-        c.__exit__(None, None, None)
-
-
-def token(client: TestClient, username: str, password: str = PASSWORD) -> str:
-    resp = client.post("/auth/token", data={"username": username, "password": password})
-    assert resp.status_code == 200, resp.text
-    value: str = resp.json()["access_token"]
-    return value
-
-
-def ask(client: TestClient, username: str, question: str, **extra: Any) -> Any:
-    headers = {"Authorization": f"Bearer {token(client, username)}"}
-    return client.post("/ask", json={"question": question, **extra}, headers=headers)
-
-
-def audit_rows(session: Session) -> list[AuditLog]:
-    session.expire_all()
-    return list(session.scalars(select(AuditLog).order_by(AuditLog.id)))
-
-
-def chunk_levels(session: Session, ids: list[int]) -> set[str]:
-    return set(session.scalars(select(Chunk.access_level).where(Chunk.id.in_(ids))))
-
 
 # --- authentication -------------------------------------------------------------------------
 

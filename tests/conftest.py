@@ -42,7 +42,7 @@ def reset_data(engine: Engine) -> None:
     with engine.begin() as conn:
         conn.exec_driver_sql("ALTER TABLE audit_log DISABLE TRIGGER USER")
         conn.exec_driver_sql(
-            "TRUNCATE audit_log, users, chunks, documents RESTART IDENTITY CASCADE"
+            "TRUNCATE audit_log, email_drafts, users, chunks, documents RESTART IDENTITY CASCADE"
         )
         conn.exec_driver_sql("ALTER TABLE audit_log ENABLE TRIGGER USER")
 
@@ -77,3 +77,79 @@ def db_session(db_engine: Engine) -> Iterator[Session]:
     finally:
         session.rollback()
         session.close()
+
+
+# --- API fixtures (shared by tests/integration and tests/security) ---------------------------
+# Imported here, not at the top, to keep the database-free fixtures above readable on their own.
+from collections.abc import Callable  # noqa: E402
+from typing import Any  # noqa: E402
+
+from fastapi.testclient import TestClient  # noqa: E402
+
+from app.auth import hash_password  # noqa: E402
+from app.config import Settings  # noqa: E402
+from app.ingestion.pipeline import discover_files, ingest_paths  # noqa: E402
+from app.llm.base import LLMClient  # noqa: E402
+from app.llm.mock import ExtractiveMockLLM  # noqa: E402
+from app.main import create_app  # noqa: E402
+from app.models import User  # noqa: E402
+from scripts.seed_users import DEMO_USERS  # noqa: E402
+from tests.helpers import EMB, PASSWORD, SECRET, MakeClient  # noqa: E402
+
+
+@pytest.fixture(scope="session")
+def password_hash() -> str:
+    return hash_password(PASSWORD)  # computed once: scrypt is deliberately slow
+
+
+@pytest.fixture
+def settings(tmp_path: Path) -> Settings:
+    """Test settings. Rate limits are generous so only the rate-limit tests hit them."""
+    return Settings(
+        _env_file=None,
+        database_url=test_database_url(),
+        jwt_secret=SECRET,
+        embedding_provider="hashing",
+        retrieval_min_similarity=0.05,
+        llm_provider="mock",
+        max_question_chars=300,
+        audit_query_max_chars=40,
+        rate_limit_requests=1000,
+        login_rate_limit_attempts=1000,
+        sent_email_log=str(tmp_path / "sent_emails.log"),
+    )
+
+
+@pytest.fixture
+def seeded(db_session: Session, password_hash: str) -> Session:
+    """Ingested corpus plus one user per role, all with PASSWORD."""
+    ingest_paths(db_session, discover_files(DATA_ROOT), DATA_ROOT, EMB, 180, 30)
+    for username, role in DEMO_USERS.items():
+        db_session.add(User(username=username, password_hash=password_hash, role=role))
+    db_session.commit()
+    return db_session
+
+
+@pytest.fixture
+def make_client(seeded: Session, settings: Settings, db_engine: Engine) -> Iterator[MakeClient]:
+    """Factory for API clients over the seeded database. Keyword arguments other than
+    llm, embedder and clock override settings, e.g. make_client(rate_limit_requests=2)."""
+    clients: list[TestClient] = []
+
+    def factory(
+        llm: LLMClient | None = None,
+        embedder: Any = EMB,
+        clock: Callable[[], float] | None = None,
+        **overrides: Any,
+    ) -> TestClient:
+        cfg = settings.model_copy(update=overrides) if overrides else settings
+        extra = {"clock": clock} if clock is not None else {}
+        app = create_app(cfg, llm or ExtractiveMockLLM(), embedder, engine=db_engine, **extra)
+        client = TestClient(app)
+        client.__enter__()  # runs the lifespan (startup)
+        clients.append(client)
+        return client
+
+    yield factory
+    for c in clients:
+        c.__exit__(None, None, None)

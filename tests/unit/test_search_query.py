@@ -68,3 +68,17 @@ def test_plain_strings_are_refused() -> None:
 def test_top_k_must_be_positive() -> None:
     with pytest.raises(ValueError):
         build_search_query(QUERY_VEC, frozenset({AccessLevel.PUBLIC}), "m", 0, 0.3)
+
+
+def test_quarantine_filter_is_on_by_default_and_inside_the_where_clause() -> None:
+    sql, _ = compiled(frozenset({AccessLevel.PUBLIC}))
+    where = sql.split("WHERE", 1)[1].split("ORDER BY", 1)[0]
+    assert "cardinality(chunks.injection_flags) =" in where
+
+
+def test_quarantine_filter_can_be_switched_off() -> None:
+    stmt = build_search_query(
+        QUERY_VEC, frozenset({AccessLevel.PUBLIC}), "m", 5, 0.3, exclude_flagged=False
+    )
+    sql = str(stmt.compile(dialect=postgresql.dialect()))  # type: ignore[no-untyped-call]
+    assert "injection_flags" not in sql

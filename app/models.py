@@ -78,6 +78,8 @@ class Chunk(Base):
     content: Mapped[str] = mapped_column(Text)
     embedding: Mapped[list[float]] = mapped_column(Vector(EMBEDDING_DIM))
     embedding_model: Mapped[str] = mapped_column(Text)
+    # Injection heuristics this chunk matched at ingestion (empty = clean). See migrations/004.
+    injection_flags: Mapped[list[str]] = mapped_column(ARRAY(Text), default=list)
 
 
 class User(Base):
@@ -115,3 +117,22 @@ class AuditLog(Base):
     redaction_events: Mapped[list[dict[str, Any]]] = mapped_column(JSONB, default=list)
     refusal_reason: Mapped[str | None] = mapped_column(Text)
     http_status: Mapped[int] = mapped_column(Integer)
+    guardrail_flags: Mapped[list[dict[str, Any]]] = mapped_column(JSONB, default=list)
+
+
+class EmailDraft(Base):
+    """A model-proposed email. Only pending_approval -> approved is allowed (migrations/004)."""
+
+    __tablename__ = "email_drafts"
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    request_id: Mapped[uuid.UUID] = mapped_column(Uuid, unique=True)
+    created_by: Mapped[int] = mapped_column(ForeignKey("users.id"))
+    recipient_office: Mapped[str] = mapped_column(Text)
+    subject: Mapped[str] = mapped_column(Text)
+    body: Mapped[str] = mapped_column(Text)
+    status: Mapped[str] = mapped_column(Text, server_default="pending_approval")
+    approved_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
+    approved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    approval_request_id: Mapped[uuid.UUID | None] = mapped_column(Uuid, unique=True)

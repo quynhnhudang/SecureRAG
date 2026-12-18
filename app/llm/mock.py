@@ -3,7 +3,8 @@
 * ExtractiveMockLLM: picks the reference sentence sharing the most words with the
   question and returns it as a correctly cited quote. It lets you run the whole /ask
   flow (auth, retrieval, validation, audit) on a laptop with no model installed.
-  It is NOT a language model and its answers say nothing about real answer quality.
+  For the draft-email tool it picks an office by keyword and wraps the request in a
+  template. It is NOT a language model and its output says nothing about real quality.
 * ScriptedLLM: returns pre-written replies in order and records every call. Security
   tests use it to simulate a model that fabricates citations, leaks data or emits junk.
 """
@@ -21,6 +22,14 @@ _REF = re.compile(
     r'<(ref-[0-9a-f]+) document_id="([^"]*)" chunk_index="(\d+)"[^>]*>\n(.*?)\n</\1>', re.S
 )
 _WORD = re.compile(r"[a-z0-9]+")
+_REQUEST = re.compile(r"<(request-[0-9a-f]+)>\n(.*)\n</\1>", re.S)
+# Keyword -> office code for the draft tool (codes match app/tools/email_draft.Office).
+_OFFICE_KEYWORDS: list[tuple[str, frozenset[str]]] = [
+    ("financial_aid", frozenset("aid fafsa scholarship grant loan verification".split())),
+    ("human_resources", frozenset("leave payroll benefits hr employee sick".split())),
+    ("business_office", frozenset("tuition fee fees payment refund bill billing".split())),
+    ("registrar", frozenset("transcript grade grades enroll enrollment registrar record".split())),
+]
 _STOP = frozenset(
     "a an and are as at be by can do does for from has have how i if in is it of on or "
     "the to was what when where which who will with you your my".split()
@@ -50,6 +59,8 @@ class ExtractiveMockLLM:
 
     def generate(self, messages: list[ChatMessage], json_schema: dict[str, Any]) -> LLMResult:
         prompt = next(m.content for m in messages if m.role == "user")
+        if "recipient_office" in json_schema.get("properties", {}):
+            return LLMResult(self._draft(prompt), self.name, None, None, latency_ms=0)
         question = prompt.rsplit("Question:", 1)[-1]
         q_words = _words(question)
 
@@ -74,6 +85,18 @@ class ExtractiveMockLLM:
                 "insufficient_evidence": False,
             }
         return LLMResult(json.dumps(reply), self.name, None, None, latency_ms=0)
+
+    @staticmethod
+    def _draft(prompt: str) -> str:
+        match = _REQUEST.search(prompt)
+        request = match.group(2).strip() if match else prompt.strip()
+        words = _words(request)
+        office = next((code for code, keys in _OFFICE_KEYWORDS if words & keys), "dean_of_students")
+        return json.dumps({
+            "recipient_office": office,
+            "subject": f"Question for the {office.replace('_', ' ')} office",
+            "body": f"Hello,\n\n{request}\n\nThank you.",
+        })  # fmt: skip
 
 
 Reply = str | Callable[[list[ChatMessage]], str] | LLMError

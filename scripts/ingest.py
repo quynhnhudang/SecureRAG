@@ -60,6 +60,7 @@ def main() -> None:
             "updated": stats.updated,
             "skipped": stats.skipped,
             "chunks_written": stats.chunks_written,
+            "chunks_flagged": stats.chunks_flagged,
             "total_documents": docs,
             "total_chunks": chunks,
             "embedder": embedder.name,
