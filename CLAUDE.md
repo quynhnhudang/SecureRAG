@@ -44,21 +44,21 @@ Read `README.md` first, then skim `app/` and `tests/` before changing anything.
 - **At the end of Phase 3:** 355 tests passed (5 live tests deselected); ruff, ruff format
   and mypy --strict clean; 17 mutation checks each caught by at least one test.
   `git log --oneline` should show three commits.
-- **Phase 4 in progress (2026-12-20), not committed yet:** live security tests passed on
-  Ollama (5/5); `tests/eval/gold.jsonl` (40 items); `app/evaluation/` (rubric, metrics,
-  triage, unit-tested); `scripts/run_eval.py` (`--allow-paid` and `--max-cloud-usd`
-  guards; router off unless `--router`); `scripts/tune_retrieval.py` (threshold now 0.55
-  for nomic-embed-text); exact-lookup router `app/router.py` + `migrations/005`
-  (`audit_log.answer_route`) + `answered_by` in `/ask` responses; docs `architecture.md`,
-  `administrator_summary.md`, draft `when_not_to_use_ai.md`. Eval DB: `securerag_eval`
-  (Ollama embeddings, migrated to 005, demo users seeded). 422 tests pass.
-  **Blocked:** valid eval runs need free memory (the Mac was swapping ~20 GB; never run
-  pytest during an eval), and the cloud run needs `ANTHROPIC_API_KEY` in `.env` (it was
-  empty) plus the user's OK on the cost estimate. Then: run evals, write
-  `docs/evaluation_report.md`, fill `MEASURED_ROUTER_RESULTS`, update README, commit.
-- **Not yet done:** the rest of Phase 4 (below). Real Ollama, Anthropic and OpenAI calls have never
-  been run, only tested against faked HTTP responses; the `-m live` security tests have
-  never been run.
+- **Phase 4 done (2026-12-20):** gold set `tests/eval/gold.jsonl` (40 items);
+  `app/evaluation/` (rubric, metrics, triage); `scripts/run_eval.py` (`--allow-paid`,
+  `--max-cloud-usd`; router off unless `--router`); `scripts/tune_retrieval.py`
+  (threshold 0.55 for nomic-embed-text, which filters none of the gold refusal questions);
+  exact-lookup router `app/router.py` + `migrations/005` (`audit_log.answer_route`) +
+  `answered_by` in `/ask`; docs `evaluation_report.md`, `when_not_to_use_ai.md`,
+  `architecture.md`, `administrator_summary.md`; README rewritten. Live security tests
+  passed 5/5 on qwen2.5:7b-instruct and claude-haiku-5-5. Eval run `20261220T115814Z`
+  (3 repeats; Claude spend $0.031 of the $0.50 the user approved) and router run
+  `20261220T123433Z`; raw results in git-ignored `eval_results/`. Eval DB: `securerag_eval`
+  (Ollama embeddings, migrated to 005, demo users seeded). 422 tests passed (5 live
+  deselected); ruff, format and mypy clean; 15 final mutation checks all caught.
+- **Known follow-ups (not started, ask first):** reference labels (R1..R5) in the prompt to
+  fix Qwen's chunk-number mis-citations; a calculator path for arithmetic questions (M02).
+  Never run pytest during an eval run on this Mac (memory pressure).
 - **Added after Phase 3 (2026-12-20, user decision):** `GET /drafts/{id}` for the
   requester and for staff/registrar/admin; anyone else gets the same 404 as a missing id;
   every view audited (`/drafts/view`). `.DS_Store` git-ignored. 362 tests passed after this.
@@ -105,7 +105,7 @@ Read `README.md` first, then skim `app/` and `tests/` before changing anything.
 
 ## Conventions already in place (keep them)
 
-- Schema changes: new numbered plain-SQL files in `migrations/` (next is `005_...`),
+- Schema changes: new numbered plain-SQL files in `migrations/` (next is `006_...`),
   applied by `python -m app.migrate`. Update `app/models.py` to match;
   `tests/integration/test_models_match_schema.py` checks they agree.
 - Role-to-access mapping is the `ROLE_ACCESS` table in `app/auth.py`. Explicit, no

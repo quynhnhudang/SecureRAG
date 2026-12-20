@@ -38,7 +38,7 @@ staff member other than the person who asked must review and approve each draft.
 
 | Risk | What could happen | What limits it |
 |---|---|---|
-| Wrong answer | The AI misreads a policy or leaves out a condition | Every answer shows its source quote; in testing, some answers missed part of a two-part question (see the evaluation report) |
+| Wrong answer | The AI misreads a policy or leaves out a condition | Every answer shows its source quote; in testing, the local AI added up a cost wrongly while quoting the right sources, and sometimes gave up on questions that combined two policies. The cloud AI got all of the test questions it was allowed to see right (see the evaluation report) |
 | Access mistake | A document is labelled with the wrong audience when it is added | Access follows the label exactly, so labels must be reviewed when documents are added |
 | Manipulated document | A document contains hidden text telling the AI to misbehave | Suspicious documents are set aside automatically; the AI can still only see documents the person may read |
 | Sensitive numbers | An answer includes a Social Security-like number | Such numbers are hidden in every answer; pattern matching can miss unusual formats |
