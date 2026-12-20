@@ -103,6 +103,30 @@ def test_anthropic_request_and_response() -> None:
     assert result.model == "anthropic:claude-haiku-5-5"
 
 
+@pytest.mark.parametrize(
+    "reply",
+    [
+        # Thinking used the whole output cap: no text block at all.
+        {"content": [{"type": "thinking", "thinking": ""}], "stop_reason": "max_tokens",
+         "usage": {"input_tokens": 900, "output_tokens": 800}},
+        # Safety refusal (HTTP 200).
+        {"content": [], "stop_reason": "refusal", "usage": {"input_tokens": 900,
+                                                             "output_tokens": 0}},
+    ],
+    ids=["thinking_used_the_cap", "refusal"],
+)  # fmt: skip
+def test_anthropic_reply_without_answer_text_is_rejected_not_crashed(
+    reply: dict[str, Any],
+) -> None:
+    http = transport(lambda r: httpx.Response(200, json=reply), [])
+    result = CloudClient("anthropic", SecretStr(KEY), http_client=http).generate(
+        MESSAGES, ANSWER_JSON_SCHEMA
+    )
+    assert not validate_answer(result.text, []).ok
+    assert result.stop_reason == reply["stop_reason"]
+    assert result.input_tokens == 900  # still counted for the audit row and cost
+
+
 # --- OpenAI -------------------------------------------------------------------------------
 
 

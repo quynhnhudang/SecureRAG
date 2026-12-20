@@ -118,6 +118,7 @@ class AuditLog(Base):
     refusal_reason: Mapped[str | None] = mapped_column(Text)
     http_status: Mapped[int] = mapped_column(Integer)
     guardrail_flags: Mapped[list[dict[str, Any]]] = mapped_column(JSONB, default=list)
+    answer_route: Mapped[str] = mapped_column(Text, default="rag")  # migrations/005
 
 
 class EmailDraft(Base):

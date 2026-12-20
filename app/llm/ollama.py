@@ -56,4 +56,5 @@ class OllamaClient:
             input_tokens=data.get("prompt_eval_count"),
             output_tokens=data.get("eval_count"),
             latency_ms=int((time.perf_counter() - start) * 1000),
+            stop_reason=data.get("done_reason"),  # "stop", or "length" when truncated
         )

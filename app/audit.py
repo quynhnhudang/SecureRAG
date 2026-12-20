@@ -45,6 +45,7 @@ class AuditDraft:
     http_status: int = 200
     # What the guardrails noticed (injection heuristics, cloud policy). Never the raw text.
     guardrail_flags: list[dict[str, Any]] = field(default_factory=list)
+    answer_route: str = "rag"  # or "exact_lookup" (app/router.py)
 
     def set_query(self, question: str, max_chars: int) -> None:
         """Store the question redacted first, then truncated (so a cut can't split a match)."""
@@ -94,6 +95,7 @@ def audit_row(draft: AuditDraft) -> AuditLog:
         refusal_reason=draft.refusal_reason,
         http_status=draft.http_status,
         guardrail_flags=draft.guardrail_flags,
+        answer_route=draft.answer_route,
     )
 
 

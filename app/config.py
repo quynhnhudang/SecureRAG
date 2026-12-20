@@ -45,7 +45,10 @@ class Settings(BaseSettings):
     chunk_size_words: int = Field(default=180, gt=10)
     chunk_overlap_words: int = Field(default=30, ge=0)
     retrieval_top_k: int = Field(default=5, gt=0, le=50)
-    retrieval_min_similarity: float = Field(default=0.35, ge=-1.0, le=1.0)
+    # Tuned for nomic-embed-text with scripts/tune_retrieval.py (docs/evaluation_report.md):
+    # every needed section scored >= 0.624, so 0.55 loses none. Other embedders need
+    # re-tuning; the lexical hashing embedder used in tests needs a far lower value.
+    retrieval_min_similarity: float = Field(default=0.55, ge=-1.0, le=1.0)
 
     # --- Generation -----------------------------------------------------------------------
     # "mock" is a deterministic, model-free stand-in (see app/llm/mock.py) for demos/tests.
@@ -74,6 +77,11 @@ class Settings(BaseSettings):
     # With LLM_PROVIDER=cloud, never retrieve registrar- or admin-level chunks, so they are
     # never sent to a third-party provider. Enforced in the SQL query, like role access.
     cloud_exclude_sensitive: bool = True
+
+    # --- Phase 4 ------------------------------------------------------------------------------
+    # Answer exact-lookup questions (calendar dates, fees, tuition rates) from table rows
+    # without calling the model (app/router.py, docs/when_not_to_use_ai.md).
+    exact_lookup_router: bool = True
 
     # --- Approval-gated tool ------------------------------------------------------------------
     # "Sending" an approved draft appends one JSON line here (simulated delivery).

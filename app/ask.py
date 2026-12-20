@@ -6,15 +6,18 @@ Order matters for security:
    the question cannot widen what is retrieved (see app/guardrails/input_checks.py).
 2. The caller's allowed access levels come from their server-side role, narrowed by the
    cloud data policy when a cloud model is configured (app/guardrails/cloud_policy.py).
-3. Retrieval runs with those levels inside the SQL query, and skips chunks quarantined at
+3. Exact-lookup questions (a calendar date, a fee, a tuition rate) are answered from one
+   table row the caller may read, with no embedding and no model call (app/router.py).
+   Everything else continues below.
+4. Retrieval runs with those levels inside the SQL query, and skips chunks quarantined at
    ingestion for matching injection heuristics.
-4. If nothing passes the similarity threshold, the model is never called: an empty
+5. If nothing passes the similarity threshold, the model is never called: an empty
    context invites the model to answer from memory (hallucinate).
-5. Model output is validated; one repair attempt; otherwise a fixed refusal message.
-6. Only validated content, or fixed messages, reach the user. The model's free text is
+6. Model output is validated; one repair attempt; otherwise a fixed refusal message.
+7. Only validated content, or fixed messages, reach the user. The model's free text is
    never shown when it claims insufficient evidence or fails validation. Validated text
    is redacted (SSN-like and student-ID-like values) as a last line of defense.
-7. An audit record is written for every outcome, before the response is returned.
+8. An audit record is written for every outcome, before the response is returned.
 """
 
 from __future__ import annotations
@@ -35,7 +38,9 @@ from app.ingestion.embed import Embedder, EmbeddingError
 from app.llm.base import LLMClient, LLMError
 from app.llm.prompt import build_prompt, build_repair_messages
 from app.llm.validation import ValidationOutcome, validate_answer
+from app.models import AccessLevel
 from app.retrieval.search import RetrievedChunk, search
+from app.router import ROUTE_NAME, lookup
 from app.schemas import ANSWER_JSON_SCHEMA, AskResponse, AskStatus, CitationOut
 
 logger = logging.getLogger(__name__)
@@ -67,6 +72,7 @@ def _response(
         answer=answer,
         insufficient_evidence=status == "insufficient_evidence",
         citations=citations or [],
+        answered_by="exact_lookup" if draft.answer_route == ROUTE_NAME else "rag",
     )
 
 
@@ -127,6 +133,31 @@ def _redact_output(
     return answer, redacted
 
 
+def _try_exact_lookup(
+    question: str,
+    levels: frozenset[AccessLevel],
+    draft: AuditDraft,
+    factory: sessionmaker[Session],
+    embedder: Embedder,
+    settings: Settings,
+) -> AskResponse | None:
+    """Answer from one table row the caller may read, or return None to continue to RAG.
+    Same access levels and quarantine rule as retrieval; the quote is the row verbatim."""
+    with factory() as session:
+        hit = lookup(session, question, levels, embedder.name,
+                     exclude_flagged=settings.quarantine_flagged_chunks)  # fmt: skip
+    if hit is None:
+        return None
+    row = hit.row
+    draft.answer_route = ROUTE_NAME
+    draft.retrieved_chunk_ids = [row.chunk_id]
+    draft.access_levels_touched = [row.access_level.value]
+    citation = CitationOut(document_id=row.document_id, chunk_index=row.chunk_index,
+                           section=row.section, source=row.source, quote=row.line)  # fmt: skip
+    answer, citations = _redact_output(hit.answer, [citation], draft)
+    return _response(draft, "answered", answer, citations)
+
+
 def _answer(
     question: str,
     user: CurrentUser,
@@ -136,17 +167,22 @@ def _answer(
     llm: LLMClient,
     settings: Settings,
 ) -> AskResponse:
-    try:
-        query_vector = embedder.embed_query(question)
-    except EmbeddingError as exc:
-        logger.error("embedding failed", extra={"event": "embedding_error", "error": str(exc)})
-        raise AnswerUnavailable(draft.request_id, "embedding_unavailable") from exc
-
     # From the server-side role, never from the request; narrowed by the cloud policy.
     levels, withheld = retrievable_levels(user.allowed_levels, settings)
     if withheld:
         draft.guardrail_flags.append({"type": "cloud_sensitive_levels_excluded",
                                       "levels": sorted(lvl.value for lvl in withheld)})  # fmt: skip
+
+    if settings.exact_lookup_router:
+        routed = _try_exact_lookup(question, levels, draft, factory, embedder, settings)
+        if routed is not None:
+            return routed
+
+    try:
+        query_vector = embedder.embed_query(question)
+    except EmbeddingError as exc:
+        logger.error("embedding failed", extra={"event": "embedding_error", "error": str(exc)})
+        raise AnswerUnavailable(draft.request_id, "embedding_unavailable") from exc
 
     with factory() as session:
         chunks = search(
@@ -236,6 +272,7 @@ def ask(
                 "refusal_reason": draft.refusal_reason,
                 "guardrail_flags": len(draft.guardrail_flags),
                 "redactions": len(draft.redaction_events),
+                "route": draft.answer_route,
                 "latency_ms": draft.latency_ms,
             },
         )

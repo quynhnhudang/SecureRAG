@@ -14,6 +14,9 @@ from tests.helpers import MakeClient, ask, audit_rows
 pytestmark = pytest.mark.db
 
 TUITION_Q = "what is the tuition per credit hour for in-district students"
+# TUITION_Q is an exact lookup the router would answer from the tuition table without the
+# model. These tests are about validating MODEL output, so they switch the router off.
+MODEL_PATH = {"exact_lookup_router": False}
 
 
 def _answer(citations: list[dict[str, Any]], text: str = "Tuition is cheap.") -> str:
@@ -47,7 +50,7 @@ def test_fabricated_citation_is_rejected(
 ) -> None:
     bad = _answer(FABRICATED[kind])
     llm = ScriptedLLM([bad, bad])  # fabricates again on the repair attempt
-    resp = ask(make_client(llm), "demo_public", TUITION_Q)
+    resp = ask(make_client(llm, **MODEL_PATH), "demo_public", TUITION_Q)
     data = resp.json()
     assert data["status"] == "refused"
     assert data["citations"] == []
@@ -60,7 +63,7 @@ def test_fabrication_then_valid_repair_returns_only_verified_citations(
     make_client: MakeClient, seeded: Session
 ) -> None:
     llm = ScriptedLLM([_answer(FABRICATED["invented_quote"]), _valid])
-    resp = ask(make_client(llm), "demo_public", TUITION_Q)
+    resp = ask(make_client(llm, **MODEL_PATH), "demo_public", TUITION_Q)
     data = resp.json()
     assert data["status"] == "answered"
     assert all("free for everyone" not in c["quote"] for c in data["citations"])

@@ -44,7 +44,19 @@ Read `README.md` first, then skim `app/` and `tests/` before changing anything.
 - **At the end of Phase 3:** 355 tests passed (5 live tests deselected); ruff, ruff format
   and mypy --strict clean; 17 mutation checks each caught by at least one test.
   `git log --oneline` should show three commits.
-- **Not yet done:** Phase 4 (below). Real Ollama, Anthropic and OpenAI calls have never
+- **Phase 4 in progress (2026-12-20), not committed yet:** live security tests passed on
+  Ollama (5/5); `tests/eval/gold.jsonl` (40 items); `app/evaluation/` (rubric, metrics,
+  triage, unit-tested); `scripts/run_eval.py` (`--allow-paid` and `--max-cloud-usd`
+  guards; router off unless `--router`); `scripts/tune_retrieval.py` (threshold now 0.55
+  for nomic-embed-text); exact-lookup router `app/router.py` + `migrations/005`
+  (`audit_log.answer_route`) + `answered_by` in `/ask` responses; docs `architecture.md`,
+  `administrator_summary.md`, draft `when_not_to_use_ai.md`. Eval DB: `securerag_eval`
+  (Ollama embeddings, migrated to 005, demo users seeded). 422 tests pass.
+  **Blocked:** valid eval runs need free memory (the Mac was swapping ~20 GB; never run
+  pytest during an eval), and the cloud run needs `ANTHROPIC_API_KEY` in `.env` (it was
+  empty) plus the user's OK on the cost estimate. Then: run evals, write
+  `docs/evaluation_report.md`, fill `MEASURED_ROUTER_RESULTS`, update README, commit.
+- **Not yet done:** the rest of Phase 4 (below). Real Ollama, Anthropic and OpenAI calls have never
   been run, only tested against faked HTTP responses; the `-m live` security tests have
   never been run.
 - **Added after Phase 3 (2026-12-20, user decision):** `GET /drafts/{id}` for the

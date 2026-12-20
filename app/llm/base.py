@@ -25,6 +25,10 @@ class LLMResult:
     input_tokens: int | None
     output_tokens: int | None
     latency_ms: int
+    # Why generation ended, as the provider reports it ("end_turn", "max_tokens", "stop",
+    # "length", "refusal", ...). Kept for failure triage: a truncated reply is an
+    # integration problem (output cap too low), not a model-quality problem.
+    stop_reason: str | None = None
 
 
 class LLMError(RuntimeError):

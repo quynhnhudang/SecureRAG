@@ -88,6 +88,9 @@ class AskResponse(BaseModel):
     answer: str
     insufficient_evidence: bool
     citations: list[CitationOut]
+    # "rag": retrieval + model + validation. "exact_lookup": quoted from one table row
+    # without calling the model (app/router.py).
+    answered_by: Literal["rag", "exact_lookup"] = "rag"
 
 
 class TokenResponse(BaseModel):
