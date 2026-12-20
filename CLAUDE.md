@@ -47,8 +47,9 @@ Read `README.md` first, then skim `app/` and `tests/` before changing anything.
 - **Not yet done:** Phase 4 (below). Real Ollama, Anthropic and OpenAI calls have never
   been run, only tested against faked HTTP responses; the `-m live` security tests have
   never been run.
-- **Open question for the user:** approvers can't view a draft before approving it (no
-  `GET /drafts/{id}`); not in the spec, so not built.
+- **Added after Phase 3 (2026-12-20, user decision):** `GET /drafts/{id}` for the
+  requester and for staff/registrar/admin; anyone else gets the same 404 as a missing id;
+  every view audited (`/drafts/view`). `.DS_Store` git-ignored. 362 tests passed after this.
 
 ## First thing to do in a new session
 

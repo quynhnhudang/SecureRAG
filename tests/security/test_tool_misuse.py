@@ -5,6 +5,8 @@ What must hold:
   or any attempt to set extra fields (status, approver, cc), rejects the whole call.
 * Nothing the model writes can approve or send a draft.
 * Approval needs a human with staff, registrar or admin role who is NOT the requester.
+* Only the requester and approvers (staff, registrar, admin) can read a draft; anyone
+  else gets the same 404 as for an id that doesn't exist, so ids can't be probed.
 * The database enforces the same rules if the application code is bypassed.
 """
 
@@ -20,8 +22,10 @@ from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError, IntegrityError
 from sqlalchemy.orm import Session
 
+from app.auth import Role
 from app.config import Settings
 from app.llm.mock import ScriptedLLM
+from app.models import User
 from tests.helpers import MakeClient, audit_rows, auth, drafts
 
 pytestmark = pytest.mark.db
@@ -167,6 +171,70 @@ def test_second_approval_conflicts_and_unknown_draft_is_404(
     assert _approve(client, 999_999, "demo_admin").status_code == 404
     assert _approve(client, 2**63, "demo_admin").status_code == 422  # beyond BIGINT
     assert len(_sent_lines(settings)) == 1  # sent exactly once
+
+
+# --- who may read a draft --------------------------------------------------------------------
+
+
+def _view(client: TestClient, draft_id: int, username: str):  # type: ignore[no-untyped-def]
+    return client.get(f"/drafts/{draft_id}", headers=auth(client, username))
+
+
+@pytest.mark.parametrize("viewer", ["demo_public", "demo_staff", "demo_registrar", "demo_admin"])
+def test_requester_and_approvers_can_read_a_draft(
+    make_client: MakeClient, seeded: Session, viewer: str
+) -> None:
+    """demo_public requested it; staff, registrar and admin may approve it, so they must be
+    able to read it first."""
+    client = make_client(ScriptedLLM([_reply()]))
+    created = _create(client, "demo_public").json()
+
+    resp = _view(client, created["draft_id"], viewer)
+    assert resp.status_code == 200
+    body = resp.json()
+    assert (body["draft_id"], body["status"], body["subject"], body["body"]) == (
+        created["draft_id"], "pending_approval", GOOD["subject"], GOOD["body"],
+    )  # fmt: skip
+    row = audit_rows(seeded)[-1]
+    assert (row.endpoint, row.username, row.http_status, row.refusal_reason) == (
+        "/drafts/view", viewer, 200, None,
+    )  # fmt: skip
+
+
+def test_other_public_user_gets_the_same_404_as_a_missing_draft(
+    make_client: MakeClient, seeded: Session, password_hash: str
+) -> None:
+    seeded.add(User(username="demo_public_2", password_hash=password_hash, role=Role.PUBLIC))
+    seeded.commit()
+    client = make_client(ScriptedLLM([_reply()]))
+    draft_id = _create(client, "demo_public").json()["draft_id"]
+
+    not_yours = _view(client, draft_id, "demo_public_2")
+    missing = _view(client, 999_999, "demo_public_2")
+    assert not_yours.status_code == missing.status_code == 404
+    assert not_yours.json()["detail"] == missing.json()["detail"]  # no existence oracle
+    assert GOOD["body"] not in not_yours.text
+    # The audit log keeps the true reason for investigators.
+    reasons = [r.refusal_reason for r in audit_rows(seeded) if r.endpoint == "/drafts/view"]
+    assert reasons == ["draft_not_visible", "draft_not_found"]
+
+
+def test_anonymous_and_out_of_range_reads_are_rejected(
+    make_client: MakeClient, seeded: Session, pending_draft: int
+) -> None:
+    client = make_client()
+    assert client.get(f"/drafts/{pending_draft}").status_code == 401
+    assert _view(client, 2**63, "demo_admin").status_code == 422  # beyond BIGINT
+    assert _view(client, 0, "demo_admin").status_code == 422
+
+
+def test_reading_a_draft_does_not_change_it(
+    make_client: MakeClient, seeded: Session, settings: Settings, pending_draft: int
+) -> None:
+    client = make_client()
+    assert _view(client, pending_draft, "demo_admin").status_code == 200
+    assert drafts(seeded)[0].status == "pending_approval"
+    assert _sent_lines(settings) == []
 
 
 # --- the database backstops ------------------------------------------------------------------

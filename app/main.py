@@ -48,7 +48,7 @@ from app.schemas import (
     DraftRequest,
     TokenResponse,
 )
-from app.tools.drafts import DraftError, approve_draft, propose_draft
+from app.tools.drafts import APPROVER_ROLES, DraftError, approve_draft, propose_draft, view_draft
 from app.tools.email_draft import OFFICE_ADDRESSES, Office
 
 logger = logging.getLogger(__name__)
@@ -326,6 +326,30 @@ def _add_routes(app: FastAPI) -> None:
             return _draft_error(exc)
         return _draft_out(row, row.request_id)
 
+    @app.get(
+        "/drafts/{draft_id}",
+        response_model=DraftOut,
+        tags=["drafts"],
+        summary="Read a draft (its requester, or staff, registrar or admin)",
+        responses={
+            401: {"description": "Not authenticated"},
+            404: {"description": "No such draft, or not one you may see"},
+        },
+    )
+    def get_draft(
+        draft_id: Annotated[int, Path(gt=0, le=2**63 - 1)],
+        request: Request,
+        viewer: Annotated[CurrentUser, Depends(get_current_user)],
+    ) -> DraftOut | JSONResponse:
+        """Lets an approver read a draft before approving it, and a requester check theirs.
+        Other users get 404, the same as for an id that doesn't exist. Every view is
+        audited."""
+        try:
+            row = view_draft(draft_id, viewer, factory=request.app.state.session_factory)
+        except DraftError as exc:
+            return _draft_error(exc)
+        return _draft_out(row, row.request_id)
+
     @app.post(
         "/drafts/{draft_id}/approve",
         response_model=DraftOut,
@@ -341,7 +365,7 @@ def _add_routes(app: FastAPI) -> None:
     def approve(
         draft_id: Annotated[int, Path(gt=0, le=2**63 - 1)],  # BIGINT range: no DB overflow
         request: Request,
-        approver: Annotated[CurrentUser, require_role(Role.STAFF, Role.REGISTRAR, Role.ADMIN)],
+        approver: Annotated[CurrentUser, require_role(*APPROVER_ROLES)],
         settings: Annotated[Settings, Depends(get_settings_dep)],
     ) -> DraftOut | JSONResponse:
         """Staff, registrar or admin only, and never the person who requested the draft

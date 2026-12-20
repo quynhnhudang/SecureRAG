@@ -17,3 +17,6 @@ logs/
 eval_results/
 demo_credentials.txt
 build/
+
+# macOS Finder metadata
+.DS_Store

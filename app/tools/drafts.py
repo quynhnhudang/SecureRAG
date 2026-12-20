@@ -1,4 +1,4 @@
-"""Create (model-proposed) and approve (human-only) email drafts.
+"""Create (model-proposed), view and approve (human-only) email drafts.
 
 Flow and where each control sits:
 
@@ -13,6 +13,9 @@ Flow and where each control sits:
       -> lock the row (SELECT ... FOR UPDATE), so two approvers can't both approve
       -> 404 unknown / 409 not pending / 403 approver created it (separation of duties)
       -> UPDATE to 'approved' + simulated send + audit row, one transaction
+
+    GET /drafts/{id}            the requester, or staff, registrar or admin
+      -> 404 for "unknown" and for "not yours" alike (no existence oracle); audited
 
 The model never sees the approve endpoint, has no token, and its output never contains a
 draft id to act on. Approval is therefore impossible for the model by construction, not
@@ -34,7 +37,7 @@ from pathlib import Path
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.audit import AuditDraft, audit_row, flag_injection_heuristics, write_audit
-from app.auth import CurrentUser
+from app.auth import CurrentUser, Role
 from app.config import Settings
 from app.db import session_scope
 from app.guardrails.input_checks import normalize_input
@@ -54,6 +57,10 @@ logger = logging.getLogger(__name__)
 
 CREATE_ENDPOINT = "/drafts"
 APPROVE_ENDPOINT = "/drafts/approve"
+VIEW_ENDPOINT = "/drafts/view"
+
+# Who may approve, and therefore read, any draft. The endpoint and can_view_draft share it.
+APPROVER_ROLES: frozenset[Role] = frozenset({Role.STAFF, Role.REGISTRAR, Role.ADMIN})
 
 
 @dataclass
@@ -223,3 +230,43 @@ def approve_draft(
                "draft_id": draft_id, "user_id": approver.id, "reason": reason},
     )  # fmt: skip
     raise _fail(factory, audit, start, status, reason, detail)
+
+
+def can_view_draft(row: EmailDraft, user: CurrentUser) -> bool:
+    """The requester sees their own draft; approvers (staff and above) see every draft,
+    because they must read a draft before deciding whether to approve it."""
+    return row.created_by == user.id or user.role in APPROVER_ROLES
+
+
+def view_draft(
+    draft_id: int,
+    viewer: CurrentUser,
+    *,
+    factory: sessionmaker[Session],
+) -> EmailDraft:
+    """Return a draft `viewer` may see. Raises DraftError (404) otherwise.
+
+    "Not yours" and "doesn't exist" give the same 404 on purpose: a 403 would confirm the
+    id exists, letting a public user count other people's drafts by probing ids. Every
+    view is audited (allowed or not), since a draft may hold another person's details.
+    """
+    start = time.perf_counter()
+    audit = _new_audit(viewer, VIEW_ENDPOINT)
+    audit.query_text = f"view draft {draft_id}"
+
+    with session_scope(factory) as session:
+        row = session.get(EmailDraft, draft_id)
+        if row is not None and can_view_draft(row, viewer):
+            session.expunge(row)  # the caller reads it after this session closes
+            audit.latency_ms = _elapsed_ms(start)
+            session.add(audit_row(audit))
+            return row
+        reason = "draft_not_found" if row is None else "draft_not_visible"
+
+    logger.warning(
+        "draft view refused",
+        extra={"event": "draft_view_refused", "request_id": str(audit.request_id),
+               "draft_id": draft_id, "user_id": viewer.id, "reason": reason},
+    )  # fmt: skip
+    # The audit row keeps the true reason for investigators; the client only sees 404.
+    raise _fail(factory, audit, start, 404, reason, "Draft not found.")

@@ -32,8 +32,9 @@ flowchart LR
 
 Email drafts follow a separate path: `POST /drafts` lets the model propose
 `{office, subject, body}` (allow-listed office, validated, stored as `pending_approval`);
-`POST /drafts/{id}/approve` needs a staff, registrar or admin user **other than the
-requester**, and only then is the email "sent" (appended to a log file).
+`GET /drafts/{id}` lets the requester or an approver read it; `POST /drafts/{id}/approve`
+needs a staff, registrar or admin user **other than the requester**, and only then is the
+email "sent" (appended to a log file).
 
 ## Quickstart (local Python + Docker database)
 
@@ -92,6 +93,7 @@ table on every request; tokens contain only the user id.
 | POST | `/auth/token` | anyone (OAuth2 password form) |
 | POST | `/ask` | any logged-in user (rate-limited) |
 | POST | `/drafts` | any logged-in user (rate-limited, shares the `/ask` budget) |
+| GET | `/drafts/{id}` | the requester, or staff, registrar or admin (others get 404) |
 | POST | `/drafts/{id}/approve` | staff, registrar or admin, never the requester |
 | GET | `/audit/summary` | admin only |
 | GET | `/health` | anyone |
