@@ -289,7 +289,7 @@ because the set wasn't written around it; see [when not to use AI](when_not_to_u
 | Machine | Apple M5, 16 GB unified memory, macOS 26.5 (arm64) |
 | Ollama | 0.40.25, model `qwen2.5:7b-instruct`, embeddings `nomic-embed-text` |
 | Python | 3.14.6 (project supports 3.11+) |
-| Code | commit `277ed66`. The working tree differed only in `tests/security/test_live_models.py` (token counts added to live-test records), which isn't on the evaluation path |
+| Code | commit `fac1cc3`. The raw results record it as `277ed66`, its ID before the history was rewritten to edit commit messages; the files are identical. The working tree differed only in `tests/security/test_live_models.py` (token counts added to live-test records), which isn't on the evaluation path |
 | Load at start | load average 1.85 / 3.55 / 8.57, swap 8.7 GB used, 1 Docker container (the database). The developer quit other apps and stopped other containers first |
 | Load at end | swap 15.9 GB used, 15-minute load average 14.6; no thermal throttling recorded |
 | Warm-up (unscored) | Qwen 9.3 s (model load), Claude 1.7 s |
